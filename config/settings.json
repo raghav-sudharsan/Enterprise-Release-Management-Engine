@@ -1,0 +1,28 @@
+{
+  "Engine": {
+    "Name": "Enterprise Release Management Engine",
+    "Version": "1.0.0",
+    "Environment": "Development"
+  },
+  "Paths": {
+    "ModulesDirectory": "modules",
+    "LogsDirectory": "logs",
+    "TempDirectory": "temp"
+  },
+  "Logging": {
+    "MinLogLevel": "INFO",
+    "LogToConsole": true,
+    "LogToFile": true,
+    "JsonLogging": true,
+    "MaxLogFileSizeMb": 10,
+    "MaxLogFilesRetention": 5,
+    "ConsoleColors": {
+      "TRACE": "DarkGray",
+      "DEBUG": "Gray",
+      "INFO": "White",
+      "WARN": "Yellow",
+      "ERROR": "Red",
+      "AUDIT": "Cyan"
+    }
+  }
+}
