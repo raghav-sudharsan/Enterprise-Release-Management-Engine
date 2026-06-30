@@ -1,10 +1,10 @@
 @{
     ModuleVersion = '1.0.0'
-    GUID = 'db246bb2-f81d-4eb4-b912-9c169b1df9a0'
+    GUID = 'bf9dc1f0-0b61-4876-b6ef-9a57962c4516'
     Author = 'Enterprise Release Management Engine'
     CompanyName = 'Enterprise'
     Copyright = '(c) 2026 Enterprise. All rights reserved.'
-    Description = 'Logging module supporting structured JSON logging, thread safety, and auto-rotation for ERME'
+    Description = 'Reusable, thread-safe daily dynamic logging module with JSON and plaintext outputs'
     PowerShellVersion = '5.1'
     RootModule = 'Logging.psm1'
     FunctionsToExport = @(
@@ -14,9 +14,4 @@
     CmdletsToExport = @()
     VariablesToExport = @()
     AliasesToExport = @()
-    PrivateData = @{
-        PSData = @{
-            Tags = @('Enterprise', 'ReleaseManagement', 'Logging')
-        }
-    }
 }

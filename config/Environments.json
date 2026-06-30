@@ -1,0 +1,17 @@
+[
+  {
+    "EnvId": "Development",
+    "Description": "Local sandbox development environment",
+    "Enabled": true
+  },
+  {
+    "EnvId": "Staging",
+    "Description": "Pre-production integration environment",
+    "Enabled": true
+  },
+  {
+    "EnvId": "Production",
+    "Description": "Enterprise production deployment environment",
+    "Enabled": false
+  }
+]

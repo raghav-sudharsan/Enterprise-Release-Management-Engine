@@ -1,0 +1,12 @@
+[
+  {
+    "ClientId": "CLI-01",
+    "Name": "Payment Gateway Services",
+    "Status": "Active"
+  },
+  {
+    "ClientId": "CLI-02",
+    "Name": "Customer Portal FrontEnd",
+    "Status": "Active"
+  }
+]

@@ -1,0 +1,28 @@
+name: ERME Phase 1 Continuous Integration
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - name: Check out source code
+      uses: actions/checkout@v3
+
+    - name: Run Build and Test Orchestrator
+      shell: powershell
+      run: |
+        # Run build script
+        .\build.ps1
+
+    - name: Publish Test Results Artifact
+      if: always()
+      uses: actions/upload-artifact@v3
+      with:
+        name: erme-build-outputs
+        path: output/

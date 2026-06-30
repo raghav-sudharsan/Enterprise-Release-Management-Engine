@@ -1,0 +1,33 @@
+# azure-pipelines.yml - CI Pipeline configuration for Azure DevOps
+
+trigger:
+  - main
+  - master
+
+pool:
+  vmImage: 'windows-latest'
+
+steps:
+- task: PowerShell@2
+  displayName: 'Install dependencies & execute build orchestrator'
+  inputs:
+    targetType: 'filePath'
+    filePath: '$(System.DefaultWorkingDirectory)/build.ps1'
+    errorActionPreference: 'stop'
+  env:
+    BUILD_ENV: CI
+
+- task: PublishTestResults@2
+  displayName: 'Publish Pester test results'
+  inputs:
+    testResultsFormat: 'NUnit'
+    testResultsFiles: '$(System.DefaultWorkingDirectory)/output/test_results.xml'
+    failOnFailedTests: true
+  condition: always()
+
+- task: PublishPipelineArtifact@1
+  displayName: 'Publish code coverage reports'
+  inputs:
+    targetPath: '$(System.DefaultWorkingDirectory)/output'
+    artifactName: 'CoverageAndLogs'
+  condition: always()

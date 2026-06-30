@@ -1,0 +1,14 @@
+[
+  {
+    "ServerId": "SRV-WEB-01",
+    "Hostname": "web01.staging.local",
+    "Role": "WebServer",
+    "Environment": "Staging"
+  },
+  {
+    "ServerId": "SRV-APP-01",
+    "Hostname": "app01.staging.local",
+    "Role": "AppServer",
+    "Environment": "Staging"
+  }
+]

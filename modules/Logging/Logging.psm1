@@ -1,41 +1,32 @@
-# Logging.psm1 - Logging module for Enterprise Release Management Engine
+# Logging.psm1 - Logging module for ERME
 
-# Private helpers for standalone result mapping
-function Get-ResultObject {
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# Private helper to build results when Common module is not fully loaded
+function Get-LocalResult {
     param(
         [bool]$Success,
+        [string]$Function,
+        [string]$Message,
+        [string]$ErrorCode = $null,
+        [System.Exception]$Exception = $null,
         $Data = $null,
-        $Errors = @(),
-        $Warnings = @(),
-        [long]$ExecutionTimeMs = 0
+        [long]$Duration = 0
     )
     if (Get-Command -Name New-EngineResult -ErrorAction SilentlyContinue) {
-        return New-EngineResult -Success $Success -Data $Data -Errors $Errors -Warnings $Warnings -ExecutionTimeMs $ExecutionTimeMs
+        return New-EngineResult -Success $Success -Module "Logging" -Function $Function -Message $Message -ErrorCode $ErrorCode -Exception $Exception -Data $Data -Duration $Duration
     }
-    return [PSCustomObject]@{
-        Success         = $Success
-        Data            = $Data
-        Errors          = $Errors
-        Warnings        = $Warnings
-        ExecutionTimeMs = $ExecutionTimeMs
-    }
-}
-
-function Get-ErrorObject {
-    param(
-        [string]$Message,
-        [string]$Category = 'Logging',
-        $Exception = $null
-    )
-    if (Get-Command -Name New-EngineError -ErrorAction SilentlyContinue) {
-        return New-EngineError -Message $Message -Category $Category -Exception $Exception
-    }
-    return [PSCustomObject]@{
-        Message      = $Message
-        Category     = $Category
-        Timestamp    = [DateTime]::UtcNow
-        Exception    = $Exception
-        TargetObject = $null
+    return [PSCustomObject][ordered]@{
+        Success    = $Success
+        Module     = "Logging"
+        Function   = $Function
+        Message    = $Message
+        ErrorCode  = $ErrorCode
+        Exception  = $Exception
+        Timestamp  = [DateTime]::UtcNow
+        Duration   = $Duration
+        Data       = $Data
     }
 }
 
@@ -44,15 +35,18 @@ function Out-LogFile {
     param(
         [Parameter(Mandatory = $true)]
         [string]$FilePath,
+
         [Parameter(Mandatory = $true)]
         [string]$Content,
+
         [Parameter(Mandatory = $true)]
         [double]$MaxFileSizeMb,
+
         [Parameter(Mandatory = $true)]
         [int]$MaxRetention
     )
     process {
-        # Replace non-alphanumeric chars to make valid mutex name
+        # Synchronize concurrent file write access using a named Mutex
         $cleanPath = $FilePath -replace '[^a-zA-Z0-9]', '_'
         if ($cleanPath.Length -gt 200) {
             $cleanPath = $cleanPath.Substring($cleanPath.Length - 200)
@@ -61,16 +55,15 @@ function Out-LogFile {
         $mutex = New-Object System.Threading.Mutex($false, $mutexName)
         $acquired = $false
         try {
-            # Wait up to 5 seconds to acquire lock
             $acquired = $mutex.WaitOne(5000)
             if ($acquired) {
-                # Append line to file
+                # Append text encoding utf8
                 $Content | Out-File -FilePath $FilePath -Append -Encoding utf8 -ErrorAction Stop
                 
-                # Check log rotation
+                # Perform log rotation checks
                 $null = Start-LogRotation -FilePath $FilePath -MaxFileSizeMb $MaxFileSizeMb -MaxRetention $MaxRetention
             } else {
-                Write-Warning "Mutex acquisition timed out for path: $FilePath"
+                Write-Warning "Mutex acquisition timed out for logging path: $FilePath"
             }
         }
         finally {
@@ -101,7 +94,7 @@ function Start-LogRotation {
         try {
             if (-not (Test-Path $FilePath)) {
                 $stopwatch.Stop()
-                return (Get-ResultObject -Success $true -Data "FileDoesNotExist" -ExecutionTimeMs $stopwatch.ElapsedMilliseconds)
+                return (Get-LocalResult -Success $true -Function "Start-LogRotation" -Message "File does not exist" -Data "RotationNotNeeded" -Duration $stopwatch.ElapsedMilliseconds)
             }
 
             $fileInfo = Get-Item -Path $FilePath -ErrorAction Stop
@@ -109,10 +102,10 @@ function Start-LogRotation {
 
             if ($fileInfo.Length -le $maxSizeBytes) {
                 $stopwatch.Stop()
-                return (Get-ResultObject -Success $true -Data "RotationNotNeeded" -ExecutionTimeMs $stopwatch.ElapsedMilliseconds)
+                return (Get-LocalResult -Success $true -Function "Start-LogRotation" -Message "Rotation not needed" -Data "RotationNotNeeded" -Duration $stopwatch.ElapsedMilliseconds)
             }
 
-            # Rotate historical backups
+            # Rotate existing history
             for ($i = $MaxRetention - 1; $i -ge 1; $i--) {
                 $oldFile = "$FilePath.$i"
                 $newFile = "$FilePath.$($i + 1)"
@@ -132,14 +125,27 @@ function Start-LogRotation {
             Rename-Item -Path $FilePath -NewName (Split-Path $rotatedFile -Leaf) -Force -ErrorAction Stop
 
             $stopwatch.Stop()
-            return (Get-ResultObject -Success $true -Data "Rotated" -ExecutionTimeMs $stopwatch.ElapsedMilliseconds)
+            return (Get-LocalResult -Success $true -Function "Start-LogRotation" -Message "Rotation completed successfully" -Data "Rotated" -Duration $stopwatch.ElapsedMilliseconds)
         }
         catch {
             $stopwatch.Stop()
-            $errObj = Get-ErrorObject -Message "Log rotation failed for $($FilePath): $_" -Category "LogRotation" -Exception $_.Exception
-            return (Get-ResultObject -Success $false -Errors @($errObj) -ExecutionTimeMs $stopwatch.ElapsedMilliseconds)
+            return (Get-LocalResult -Success $false -Function "Start-LogRotation" -Message "Log rotation failed: $_" -ErrorCode "LogRotationError" -Exception $_.Exception -Duration $stopwatch.ElapsedMilliseconds)
         }
     }
+}
+
+function Get-SafeProperty {
+    param(
+        $Object,
+        [string]$PropertyName,
+        $DefaultValue
+    )
+    if ($null -eq $Object) { return $DefaultValue }
+    $prop = $Object.PSObject.Properties[$PropertyName]
+    if ($null -ne $prop) {
+        return $prop.Value
+    }
+    return $DefaultValue
 }
 
 function Write-ReleaseLog {
@@ -153,34 +159,34 @@ function Write-ReleaseLog {
         [string]$Level = 'INFO',
 
         [Parameter(Mandatory = $false)]
-        [ValidateSet('Deployment', 'Application', 'Audit')]
         [string]$Category = 'Application',
 
         [Parameter(Mandatory = $false)]
         [System.Exception]$Exception = $null,
 
         [Parameter(Mandatory = $false)]
-        [object]$Payload = $null
+        $Payload = $null,
+
+        [Parameter(Mandatory = $false)]
+        [object]$ConfigOverride = $null
     )
     process {
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        $errors = [System.Collections.Generic.List[object]]::new()
-        $warnings = [System.Collections.Generic.List[string]]::new()
-
         try {
-            $config = $null
-            if (Get-Command -Name Get-EngineConfig -ErrorAction SilentlyContinue) {
+            # Retrieve global config from memory cache if available
+            $config = $ConfigOverride
+            if ($null -eq $config -and (Get-Command -Name Get-EngineConfig -ErrorAction SilentlyContinue)) {
                 $config = Get-EngineConfig
             }
 
-            # Config Fallbacks
+            # Config Defaults
             $minLogLevelName = 'INFO'
             $logToConsole = $true
             $logToFile = $true
             $jsonLogging = $true
             $maxLogFileSizeMb = 10
             $maxLogFilesRetention = 5
-            $logsDir = "logs"
+            $logsDir = 'logs'
             $colors = @{
                 'TRACE' = 'DarkGray'
                 'DEBUG' = 'Gray'
@@ -190,21 +196,31 @@ function Write-ReleaseLog {
                 'AUDIT' = 'Cyan'
             }
 
+            # Map options if config present with strict mode safety
             if ($null -ne $config) {
-                if ($null -ne $config.Logging) {
-                    if ($null -ne $config.Logging.MinLogLevel) { $minLogLevelName = $config.Logging.MinLogLevel }
-                    if ($null -ne $config.Logging.LogToConsole) { $logToConsole = $config.Logging.LogToConsole }
-                    if ($null -ne $config.Logging.LogToFile) { $logToFile = $config.Logging.LogToFile }
-                    if ($null -ne $config.Logging.JsonLogging) { $jsonLogging = $config.Logging.JsonLogging }
-                    if ($null -ne $config.Logging.MaxLogFileSizeMb) { $maxLogFileSizeMb = $config.Logging.MaxLogFileSizeMb }
-                    if ($null -ne $config.Logging.MaxLogFilesRetention) { $maxLogFilesRetention = $config.Logging.MaxLogFilesRetention }
-                    if ($null -ne $config.Logging.ConsoleColors) { $colors = $config.Logging.ConsoleColors }
+                $configLogging = Get-SafeProperty -Object $config -PropertyName "Logging" -DefaultValue $null
+                if ($null -ne $configLogging) {
+                    $minLogLevelName = Get-SafeProperty -Object $configLogging -PropertyName "MinLogLevel" -DefaultValue $minLogLevelName
+                    $logToConsole = Get-SafeProperty -Object $configLogging -PropertyName "LogToConsole" -DefaultValue $logToConsole
+                    $logToFile = Get-SafeProperty -Object $configLogging -PropertyName "LogToFile" -DefaultValue $logToFile
+                    $jsonLogging = Get-SafeProperty -Object $configLogging -PropertyName "JsonLogging" -DefaultValue $jsonLogging
+                    $maxLogFileSizeMb = Get-SafeProperty -Object $configLogging -PropertyName "MaxLogFileSizeMb" -DefaultValue $maxLogFileSizeMb
+                    $maxLogFilesRetention = Get-SafeProperty -Object $configLogging -PropertyName "MaxLogFilesRetention" -DefaultValue $maxLogFilesRetention
+                    
+                    $customColors = Get-SafeProperty -Object $configLogging -PropertyName "ConsoleColors" -DefaultValue $null
+                    if ($null -ne $customColors) {
+                        foreach ($prop in $customColors.PSObject.Properties) {
+                            $colors[$prop.Name.ToUpper()] = $prop.Value
+                        }
+                    }
                 }
-                if ($null -ne $config.Paths -and $null -ne $config.Paths.LogsDirectory) {
-                    $logsDir = $config.Paths.LogsDirectory
+                $configPaths = Get-SafeProperty -Object $config -PropertyName "Paths" -DefaultValue $null
+                if ($null -ne $configPaths) {
+                    $logsDir = Get-SafeProperty -Object $configPaths -PropertyName "LogsDirectory" -DefaultValue $logsDir
                 }
             }
 
+            # Severity ordering maps
             $levels = @{
                 'TRACE' = 0
                 'DEBUG' = 1
@@ -224,19 +240,20 @@ function Write-ReleaseLog {
                 $minVal = $levels[$minLogLevelName.ToUpper()]
             }
 
+            # Filter level check
             if ($currentVal -lt $minVal) {
                 $stopwatch.Stop()
-                return (Get-ResultObject -Success $true -Data "LogLevelFiltered" -ExecutionTimeMs $stopwatch.ElapsedMilliseconds)
+                return (Get-LocalResult -Success $true -Function "Write-ReleaseLog" -Message "Filtered by log severity level" -Data "Filtered" -Duration $stopwatch.ElapsedMilliseconds)
             }
 
             $timestampStr = [DateTime]::Now.ToString("yyyy-MM-dd HH:mm:ss.fff")
             $dateFolderStr = [DateTime]::Now.ToString("yyyy-MM-dd")
 
-            # 1. Console Writer
+            # 1. Write Console
             if ($logToConsole) {
                 $color = 'White'
-                if ($null -ne $colors -and $null -ne $colors[$Level]) {
-                    $color = $colors[$Level]
+                if ($colors.ContainsKey($Level.ToUpper())) {
+                    $color = $colors[$Level.ToUpper()]
                 }
                 $consoleLine = "[$timestampStr] [$Level] [$Category] $Message"
                 if ($null -ne $Exception) {
@@ -249,13 +266,11 @@ function Write-ReleaseLog {
                 Write-Host $consoleLine -ForegroundColor $color
             }
 
-            # 2. File Writer
+            # 2. Write File
             if ($logToFile) {
+                # Ensure logs base dir exists
                 if (-not [System.IO.Path]::IsPathRooted($logsDir)) {
-                    $engineRoot = $PSScriptRoot
-                    if ($null -eq $engineRoot -or $engineRoot -eq '') {
-                        $engineRoot = [System.IO.Directory]::GetCurrentDirectory()
-                    }
+                    $engineRoot = [System.IO.Directory]::GetCurrentDirectory()
                     $logsDir = [System.IO.Path]::GetFullPath((Join-Path $engineRoot $logsDir))
                 }
 
@@ -268,7 +283,7 @@ function Write-ReleaseLog {
                 $textFilePath = Join-Path $dailyLogsDir "$categoryNameLower.log"
                 $jsonFilePath = Join-Path $dailyLogsDir "$categoryNameLower.json"
 
-                # Text format file write
+                # Standard text log output
                 $textLine = "[$timestampStr] [$Level] $Message"
                 if ($null -ne $Exception) {
                     $formattedEx = $Exception.Message
@@ -280,7 +295,7 @@ function Write-ReleaseLog {
 
                 Out-LogFile -FilePath $textFilePath -Content $textLine -MaxFileSizeMb $maxLogFileSizeMb -MaxRetention $maxLogFilesRetention
 
-                # JSON format file write
+                # JSON log output
                 if ($jsonLogging) {
                     $serializedEx = $null
                     if ($null -ne $Exception) {
@@ -306,13 +321,11 @@ function Write-ReleaseLog {
             }
 
             $stopwatch.Stop()
-            return (Get-ResultObject -Success $true -Data "Logged" -ExecutionTimeMs $stopwatch.ElapsedMilliseconds)
+            return (Get-LocalResult -Success $true -Function "Write-ReleaseLog" -Message "Log entry written successfully" -Data "Success" -Duration $stopwatch.ElapsedMilliseconds)
         }
         catch {
             $stopwatch.Stop()
-            $errObj = Get-ErrorObject -Message "Failed writing to log streams: $_" -Category "Logging" -Exception $_.Exception
-            $errors.Add($errObj)
-            return (Get-ResultObject -Success $false -Errors @($errors.ToArray()) -ExecutionTimeMs $stopwatch.ElapsedMilliseconds)
+            return (Get-LocalResult -Success $false -Function "Write-ReleaseLog" -Message "Failed writing to log streams: $_" -ErrorCode "LoggingError" -Exception $_.Exception -Duration $stopwatch.ElapsedMilliseconds)
         }
     }
 }
